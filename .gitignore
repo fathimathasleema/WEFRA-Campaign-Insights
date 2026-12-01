@@ -17,3 +17,6 @@ __pycache__/
 practice.py
 practice_data/
 test_database.py
+
+
+.DS_Store
