@@ -2,15 +2,43 @@
 #print("Welcome to WEFRA Campaign Comments Insights_")
 #print("Wefra Life -- Technical Assesment")
 
-import database
+import argparse
+import logging
+
+from database import create_tables, ingest_delivery
 
 
 def main():
 
-    
-    print("Starting of Campaign Insights Pipeline")
-    database.create_tables()
-    print("Database initialized successfully")
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(levelname)s: %(message)s"
+    )
 
-if __name__ == "__main__":  
-    main()  
+    parser = argparse.ArgumentParser(
+        description="Campaign Comment Insights Pipeline"
+    )
+
+    parser.add_argument(
+        "delivery_path",
+        help="Path to the delivery folder"
+    )
+
+    args = parser.parse_args()
+
+    logging.info("Starting Campaign Insights Pipeline")
+
+    create_tables()
+
+    processed, relinked = ingest_delivery(
+        args.delivery_path
+    )
+
+    logging.info("Comments inserted or updated: %s", processed)
+    logging.info("Orphan comments relinked: %s", relinked)
+
+    logging.info("Data ingestion completed successfully")
+
+
+if __name__ == "__main__":
+    main()

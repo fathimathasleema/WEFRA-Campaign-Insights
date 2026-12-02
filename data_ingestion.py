@@ -58,7 +58,7 @@ def save_rejected_record(file_path, line_number, record, reason):
     record_id = record.get(PRIMARY_KEYS.get(table_name), "")
 
     new_entry = {
-        "source_file": str(file_path),
+        "source_file": Path(file_path).as_posix(),
         "line_number": str(line_number) if line_number is not None else "",
         "record_id": str(record_id),
         "reason": reason,
