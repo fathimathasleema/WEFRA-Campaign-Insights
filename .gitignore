@@ -20,3 +20,6 @@ test_database.py
 
 
 .DS_Store
+
+data/
+output/
