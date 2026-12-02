@@ -80,6 +80,44 @@ def create_tables():
         )
     """)
 
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS comment_classifications (
+        comment_id TEXT PRIMARY KEY NOT NULL,
+
+        topic TEXT NOT NULL CHECK (
+            topic IN (
+                'effect',
+                'side_effect',
+                'price_availability',
+                'usage_question',
+                'other',
+                'spam'
+            )
+        ),
+
+        sentiment TEXT NOT NULL CHECK (
+            sentiment IN ('positive', 'neutral', 'negative')
+        ),
+
+        side_effect_flag INTEGER NOT NULL CHECK (
+            side_effect_flag IN (0, 1)
+        ),
+
+        reason TEXT NOT NULL,
+        classified_text TEXT NOT NULL,
+        model_name TEXT NOT NULL,
+        classified_at TEXT NOT NULL,
+
+        CHECK (
+            (topic = 'side_effect' AND side_effect_flag = 1)
+            OR
+            (topic != 'side_effect' AND side_effect_flag = 0)
+        ),
+
+        FOREIGN KEY (comment_id) REFERENCES comments(comment_id)
+    )
+""")
+
     connection.commit()
     print("All tables created successfully.")
     connection.close()
@@ -549,3 +587,340 @@ def save_fda_reactions(connection, product_id,
         )
         for reaction in reactions
     ])
+
+def get_pending_comments(connection):
+
+    cursor = connection.cursor()
+
+    cursor.execute("""
+        SELECT
+            c.comment_id,
+            COALESCE(c.comment_text, '') AS comment_text
+
+        FROM comments AS c
+
+        LEFT JOIN comment_classifications AS cc
+            ON c.comment_id = cc.comment_id
+
+        WHERE cc.comment_id IS NULL
+            OR COALESCE(c.comment_text, '') != cc.classified_text
+
+        ORDER BY c.comment_id
+    """)
+
+    columns = [column[0] for column in cursor.description]
+
+    return [
+        dict(zip(columns, row))
+        for row in cursor.fetchall()
+    ]
+def save_classifications(connection, classifications,
+                         comments, model_name, classified_at):
+
+    comment_text_mapping = {
+        comment["comment_id"]: comment["comment_text"]
+        for comment in comments
+    }
+
+    records = []
+
+    for classification in classifications:
+
+        record = classification.copy()
+
+        record["classified_text"] = comment_text_mapping[
+            record["comment_id"]
+        ]
+
+        record["model_name"] = model_name
+        record["classified_at"] = classified_at
+
+        records.append(record)
+
+    cursor = connection.cursor()
+
+    cursor.executemany("""
+        INSERT INTO comment_classifications (
+            comment_id,
+            topic,
+            sentiment,
+            side_effect_flag,
+            reason,
+            classified_text,
+            model_name,
+            classified_at
+        )
+        VALUES (
+            :comment_id,
+            :topic,
+            :sentiment,
+            :side_effect_flag,
+            :reason,
+            :classified_text,
+            :model_name,
+            :classified_at
+        )
+        ON CONFLICT(comment_id) DO UPDATE SET
+            topic = excluded.topic,
+            sentiment = excluded.sentiment,
+            side_effect_flag = excluded.side_effect_flag,
+            reason = excluded.reason,
+            classified_text = excluded.classified_text,
+            model_name = excluded.model_name,
+            classified_at = excluded.classified_at
+    """, records)
+
+def get_classified_comments(connection):
+
+    cursor = connection.cursor()
+
+    cursor.execute("""
+        SELECT cc.comment_id,
+               cc.topic,
+               cc.sentiment,
+               cc.side_effect_flag,
+               cc.reason
+        FROM comment_classifications AS cc
+        INNER JOIN comments AS c
+            ON cc.comment_id = c.comment_id
+        WHERE cc.classified_text = COALESCE(c.comment_text, '')
+        ORDER BY cc.comment_id
+    """)
+
+    columns = [
+        column[0] for column in cursor.description
+    ]
+
+    return [
+        dict(zip(columns, row))
+        for row in cursor.fetchall()
+    ]
+
+
+def get_dashboard_summary(connection):
+
+    cursor = connection.cursor()
+
+    cursor.execute("""
+        SELECT
+            (SELECT COUNT(*) FROM products) AS total_products,
+
+            (SELECT COUNT(*) FROM campaigns) AS total_campaigns,
+
+            (SELECT COUNT(*) FROM posts) AS total_posts,
+
+            COUNT(c.comment_id) AS total_comments,
+
+            COUNT(cc.comment_id) AS classified_comments,
+
+            COUNT(c.comment_id) - COUNT(cc.comment_id)
+                AS pending_comments,
+
+            COALESCE(SUM(cc.side_effect_flag), 0)
+                AS flagged_comments,
+
+            COUNT(CASE WHEN c.post_id IS NULL THEN 1 END)
+                AS orphan_comments
+
+        FROM comments AS c
+
+        LEFT JOIN comment_classifications AS cc
+            ON c.comment_id = cc.comment_id
+            AND cc.classified_text = COALESCE(c.comment_text, '')
+    """)
+
+    columns = [
+        column[0] for column in cursor.description
+    ]
+
+    return dict(zip(columns, cursor.fetchone()))
+
+
+def get_campaign_sentiments(connection):
+
+    cursor = connection.cursor()
+
+    cursor.execute("""
+        SELECT
+            ca.campaign_id,
+            ca.campaign_name,
+            pr.product_name,
+
+            COUNT(c.comment_id) AS total_comments,
+
+            COUNT(CASE WHEN cc.sentiment = 'positive'
+                THEN 1 END) AS positive,
+
+            COUNT(CASE WHEN cc.sentiment = 'neutral'
+                THEN 1 END) AS neutral,
+
+            COUNT(CASE WHEN cc.sentiment = 'negative'
+                THEN 1 END) AS negative,
+
+            COUNT(c.comment_id) - COUNT(cc.comment_id)
+                AS pending
+
+        FROM campaigns AS ca
+
+        INNER JOIN products AS pr
+            ON ca.product_id = pr.product_id
+
+        LEFT JOIN posts AS p
+            ON ca.campaign_id = p.campaign_id
+
+        LEFT JOIN comments AS c
+            ON p.post_id = c.post_id
+
+        LEFT JOIN comment_classifications AS cc
+            ON c.comment_id = cc.comment_id
+            AND cc.classified_text = COALESCE(c.comment_text, '')
+
+        GROUP BY
+            ca.campaign_id,
+            ca.campaign_name,
+            pr.product_name
+
+        ORDER BY ca.campaign_id
+    """)
+
+    columns = [
+        column[0] for column in cursor.description
+    ]
+
+    return [
+        dict(zip(columns, row))
+        for row in cursor.fetchall()
+    ]
+
+def get_product_safety_summary(connection):
+
+    cursor = connection.cursor()
+
+    cursor.execute("""
+        SELECT
+            pr.product_id,
+            pr.product_name,
+            pr.active_ingredient,
+
+            COUNT(c.comment_id) AS total_comments,
+
+            COUNT(cc.comment_id) AS classified_comments,
+
+            COUNT(CASE WHEN cc.side_effect_flag = 1
+                THEN 1 END) AS flagged_comments,
+
+            COUNT(c.comment_id) - COUNT(cc.comment_id)
+                AS pending_comments
+
+        FROM products AS pr
+
+        LEFT JOIN campaigns AS ca
+            ON pr.product_id = ca.product_id
+
+        LEFT JOIN posts AS p
+            ON ca.campaign_id = p.campaign_id
+
+        LEFT JOIN comments AS c
+            ON p.post_id = c.post_id
+
+        LEFT JOIN comment_classifications AS cc
+            ON c.comment_id = cc.comment_id
+            AND cc.classified_text = COALESCE(c.comment_text, '')
+
+        GROUP BY
+            pr.product_id,
+            pr.product_name,
+            pr.active_ingredient
+
+        ORDER BY pr.product_id
+    """)
+
+    columns = [
+        column[0] for column in cursor.description
+    ]
+
+    return [
+        dict(zip(columns, row))
+        for row in cursor.fetchall()
+    ]
+
+
+def get_fda_reactions(connection):
+
+    cursor = connection.cursor()
+
+    cursor.execute("""
+        SELECT
+            product_id,
+            ingredient,
+            reaction_term,
+            reaction_count,
+            fetched_at
+
+        FROM fda_reactions
+
+        ORDER BY
+            product_id,
+            reaction_count DESC,
+            reaction_term
+    """)
+
+    columns = [
+        column[0] for column in cursor.description
+    ]
+
+    return [
+        dict(zip(columns, row))
+        for row in cursor.fetchall()
+    ]
+
+def get_flagged_comments(connection):
+
+    cursor = connection.cursor()
+
+    cursor.execute("""
+        SELECT
+            c.comment_id,
+            c.comment_text,
+            c.created_at,
+            c.edited_at,
+            c.source_post_id,
+            p.post_id,
+            p.platform,
+            ca.campaign_id,
+            ca.campaign_name,
+            pr.product_id,
+            pr.product_name,
+            cc.topic,
+            cc.sentiment,
+            cc.reason,
+            cc.classified_at
+
+        FROM comments AS c
+
+        INNER JOIN comment_classifications AS cc
+            ON c.comment_id = cc.comment_id
+            AND cc.classified_text = COALESCE(c.comment_text, '')
+
+        LEFT JOIN posts AS p
+            ON c.post_id = p.post_id
+
+        LEFT JOIN campaigns AS ca
+            ON p.campaign_id = ca.campaign_id
+
+        LEFT JOIN products AS pr
+            ON ca.product_id = pr.product_id
+
+        WHERE cc.side_effect_flag = 1
+
+        ORDER BY c.comment_id
+    """)
+
+    columns = [
+        column[0] for column in cursor.description
+    ]
+
+    return [
+        dict(zip(columns, row))
+        for row in cursor.fetchall()
+    ]
