@@ -66,6 +66,19 @@ def create_tables():
             REFERENCES posts(post_id)
     )
     """)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS fda_reactions (
+        product_id TEXT NOT NULL,
+        reaction_term TEXT NOT NULL,
+        ingredient TEXT NOT NULL,
+        reaction_count INTEGER NOT NULL
+            CHECK (reaction_count >= 0),
+         fetched_at TEXT NOT NULL,
+         PRIMARY KEY (product_id, reaction_term),
+         FOREIGN KEY (product_id)
+            REFERENCES products(product_id)
+        )
+    """)
 
     connection.commit()
     print("All tables created successfully.")
@@ -485,3 +498,54 @@ def ingest_delivery(delivery_path):
     finally:
 
         connection.close()
+
+
+def get_products_for_fda(connection):
+
+    cursor = connection.cursor()
+
+    cursor.execute("""
+        SELECT product_id, active_ingredient
+        FROM products
+        WHERE active_ingredient IS NOT NULL
+        AND TRIM(active_ingredient) != ''
+    """)
+
+    columns = [column[0] for column in cursor.description]
+
+    return [
+        dict(zip(columns, row))
+        for row in cursor.fetchall()
+    ]
+def save_fda_reactions(connection, product_id,
+                       ingredient, reactions, fetched_at):
+
+    if reactions is None:
+        return
+
+    cursor = connection.cursor()
+
+    cursor.execute("""
+        DELETE FROM fda_reactions
+        WHERE product_id = ?
+    """, (product_id,))
+
+    cursor.executemany("""
+        INSERT INTO fda_reactions (
+            product_id,
+            reaction_term,
+            ingredient,
+            reaction_count,
+            fetched_at
+        )
+        VALUES (?, ?, ?, ?, ?)
+    """, [
+        (
+            product_id,
+            reaction["term"],
+            ingredient,
+            reaction["count"],
+            fetched_at
+        )
+        for reaction in reactions
+    ])
