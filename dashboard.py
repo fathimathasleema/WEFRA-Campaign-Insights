@@ -2,6 +2,7 @@ import logging
 from pathlib import Path
 from html import escape
 from datetime import datetime, timezone
+from symptom_analysis import aggregate_product_symptoms
 
 from database import (
     enable_connection,
@@ -146,7 +147,57 @@ def render_campaign_sentiments(campaigns):
         </section>
     """
 
-def render_product_safety(products, fda_reactions):
+def render_symptom_mentions(symptoms):
+
+    if not symptoms:
+        return """
+            <h4>Symptom Mentions in Flagged Comments</h4>
+            <p class="note">
+                No symptom keywords detected.
+            </p>
+        """
+
+    symptom_rows = []
+
+    for symptom, count in sorted(
+        symptoms.items(),
+        key=lambda item: (-item[1], item[0])
+    ):
+
+        symptom_rows.append(f"""
+            <tr>
+                <td>{escape_html(symptom)}</td>
+                <td>{count:,}</td>
+            </tr>
+        """)
+
+    return f"""
+        <h4>Symptom Mentions in Flagged Comments</h4>
+
+        <table class="symptom-table">
+            <thead>
+                <tr>
+                    <th>Symptom / Safety Signal</th>
+                    <th>Comments</th>
+                </tr>
+            </thead>
+
+            <tbody>
+                {''.join(symptom_rows)}
+            </tbody>
+        </table>
+
+        <p class="note">
+            Keyword-based extraction from flagged comments.
+            A comment may contain multiple symptoms.
+            Mentions may include existing or recurring symptoms
+            and do not establish causality.
+        </p>
+    """
+
+def render_product_safety(
+    products, fda_reactions, product_symptoms
+):
 
     reactions_by_product = {}
 
@@ -165,6 +216,11 @@ def render_product_safety(products, fda_reactions):
         reactions = reactions_by_product.get(
             product["product_id"], []
         )
+        symptoms = product_symptoms.get(
+        product["product_id"], {}
+    )
+
+        symptom_content = render_symptom_mentions(symptoms)
 
         reaction_rows = []
 
@@ -250,7 +306,9 @@ def render_product_safety(products, fda_reactions):
                             {product["pending_comments"]:,}
                         </p>
 
-                    </div>
+                        {symptom_content}
+
+                        </div>
 
                     <div class="fda-summary">
 
@@ -594,6 +652,39 @@ tbody tr:hover {
     color: #b91c1c;
     font-weight: bold;
 }
+/* Symptom analysis table */
+
+.symptom-table {
+    background-color: #123047;
+    border-radius: 8px;
+    border-collapse: separate;
+    border-spacing: 0;
+    overflow: hidden;
+}
+
+.symptom-table th {
+    background-color: #0b2235;
+    color: white;
+}
+
+.symptom-table td {
+    background-color: #123047;
+    color: white;
+    border-bottom: 1px solid #355267;
+}
+
+.symptom-table td:last-child {
+    font-weight: bold;
+    text-align: center;
+}
+
+.symptom-table th:last-child {
+    text-align: center;
+}
+
+.symptom-table tbody tr:hover td {
+    background-color: #24465e;
+}
 
 .note {
     color: #64748b;
@@ -675,6 +766,10 @@ def generate_dashboard():
     finally:
         connection.close()
 
+    product_symptoms = aggregate_product_symptoms(
+        flagged_comments
+    )
+
     generated_at = datetime.now(timezone.utc).strftime(
         "%d %B %Y, %H:%M UTC"
     )
@@ -708,7 +803,7 @@ def generate_dashboard():
 
             {render_campaign_sentiments(campaigns)}
 
-            {render_product_safety(products, fda_reactions)}
+            {render_product_safety(products, fda_reactions, product_symptoms)}
 
             {render_flagged_comments(flagged_comments)}
 
