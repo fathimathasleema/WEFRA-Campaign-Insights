@@ -22,4 +22,9 @@ test_database.py
 .DS_Store
 
 data/
-output/
+output/*
+!output/classified_comments.csv
+!output/dashboard.html
+
+
+WEFRA-final-review.zip
