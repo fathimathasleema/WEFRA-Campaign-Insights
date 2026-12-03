@@ -31,7 +31,7 @@ def render_summary(summary):
         ("Total comments", "total_comments"),
         ("Classified comments", "classified_comments"),
         ("Pending comments", "pending_comments"),
-        ("Potential side effects", "flagged_comments"),
+        ("Flagged comments", "flagged_comments"),
         ("Orphan comments", "orphan_comments")
     ]
 
@@ -241,7 +241,7 @@ def render_product_safety(products, fda_reactions):
                         </p>
 
                         <p class="flagged-count">
-                            Potential side effects:
+                            Flagged comments:
                             {product["flagged_comments"]:,}
                         </p>
 
